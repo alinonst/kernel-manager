@@ -67,10 +67,9 @@ pub struct Detected {
 
 pub fn detect(b: &'static KernelBranch) -> Detected {
     let installed = pacman::installed_version(b.pkg);
-    match pacman::pacman_repo_of(b.pkg) {
-        Ok(Some(repo)) => {
-            let version = pacman::pacman_version_of(b.pkg).ok().flatten();
-            let source = if repo == "cachyos" {
+    match pacman::package_info(b.pkg) {
+        Ok(Some((repo, version))) => {
+            let source = if repo.to_lowercase().contains("cachyos") {
                 Source::CachyosRepo
             } else {
                 Source::Official { repo }
@@ -82,7 +81,7 @@ pub fn detect(b: &'static KernelBranch) -> Detected {
                 installed,
             }
         }
-        Ok(None) | Err(_) => match b.kind {
+        _ => match b.kind {
             Kind::Cachyos => Detected {
                 branch_id: b.id,
                 source: Source::NeedsCachyos,
@@ -118,7 +117,6 @@ pub struct Options {
 
 pub struct Worker {
     pub rx: Receiver<Event>,
-    pub running: bool,
 }
 
 impl Default for Worker {
@@ -130,7 +128,7 @@ impl Default for Worker {
 impl Worker {
     pub fn new() -> Self {
         let (_tx, rx) = channel();
-        Worker { rx, running: false }
+        Worker { rx }
     }
 }
 
@@ -150,7 +148,7 @@ struct PlanGroup {
     needs_refresh: bool,
 }
 
-fn build_plan(selected: &[String], _with_headers: bool, tx: &Sender<Event>) -> PlanGroup {
+fn build_plan(selected: &[String], with_headers: bool, tx: &Sender<Event>) -> PlanGroup {
     let mut plan = PlanGroup {
         pacman_pkgs: Vec::new(),
         aur_pkgs: Vec::new(),
@@ -184,6 +182,13 @@ fn build_plan(selected: &[String], _with_headers: bool, tx: &Sender<Event>) -> P
                     msg: format!("{pkg} 不在仓库中，将通过 AUR 安装"),
                 });
                 plan.aur_pkgs.push(pkg.clone());
+                if with_headers && aur::aur_exists(&aur::header_pkg(pkg)) {
+                    let _ = tx.send(Event::Log {
+                        level: Level::Info,
+                        msg: format!("将同时安装头文件包: {}", aur::header_pkg(pkg)),
+                    });
+                    plan.aur_pkgs.push(aur::header_pkg(pkg));
+                }
             }
         }
     }

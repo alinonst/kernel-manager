@@ -1,4 +1,6 @@
-use crate::util::{LogFn, exists, run_stream, run_stream_in};
+use crate::util::{
+    LogFn, exists, run, run_stream, run_stream_env, run_stream_env_in, run_stream_in,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -45,14 +47,49 @@ pub fn aur_exists(pkg: &str) -> bool {
     aur_version(pkg).is_some()
 }
 
-fn aur_helper() -> Option<&'static str> {
-    if exists("paru") {
-        Some("paru")
-    } else if exists("yay") {
-        Some("yay")
-    } else {
-        None
+pub fn header_pkg(pkg: &str) -> String {
+    format!("{pkg}-headers")
+}
+
+fn find_helper(helper: &str) -> Option<String> {
+    if exists(helper) {
+        return Some(helper.to_string());
     }
+    for sub in ["", ".cargo/bin/", "bin/"] {
+        if let Ok(rd) = std::fs::read_dir("/home") {
+            for e in rd.filter_map(Result::ok) {
+                let p = e.path().join(sub).join(helper);
+                if p.exists() {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn aur_helper() -> Option<String> {
+    ["paru", "yay"].iter().find_map(|h| find_helper(h))
+}
+
+fn find_build_user() -> Option<String> {
+    for var in ["SUDO_USER", "LOGNAME"] {
+        if let Ok(u) = std::env::var(var)
+            && !u.is_empty()
+            && u != "root"
+        {
+            return Some(u);
+        }
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|l| {
+        let parts: Vec<&str> = l.split(':').collect();
+        let ok = parts.len() >= 7
+            && parts[2].parse::<u32>().map(|u| u >= 1000).unwrap_or(false)
+            && !parts[6].ends_with("nologin")
+            && !parts[6].ends_with("false");
+        ok.then(|| parts[0].to_string())
+    })
 }
 
 pub fn aur_install(pkg: &str, log: &LogFn) -> Result<(), String> {
@@ -60,7 +97,7 @@ pub fn aur_install(pkg: &str, log: &LogFn) -> Result<(), String> {
         log(&format!("使用 AUR 助手 {helper} 安装 {pkg} …"));
         let l = log.clone();
         return run_stream(
-            helper,
+            &helper,
             &["-S", "--noconfirm", "--needed", pkg],
             move |line| l(line),
         )
@@ -92,15 +129,58 @@ pub fn aur_install(pkg: &str, log: &LogFn) -> Result<(), String> {
     if code != 0 {
         return Err(format!("克隆 AUR 包 {pkg} 失败（退出码 {code}）"));
     }
-    let l = log.clone();
-    let code = run_stream_in(
-        Some(&pkg_dir),
-        "makepkg",
-        &["-si", "--noconfirm"],
-        move |line| l(line),
-    )?;
-    if code != 0 {
-        return Err(format!("makepkg 构建 {pkg} 失败（退出码 {code}）"));
+    if crate::util::is_root() {
+        let user = find_build_user().ok_or_else(|| {
+            "无法确定用于构建 AUR 包的非 root 用户，请安装 paru 或 yay".to_string()
+        })?;
+        log(&format!("以用户 {user} 构建（makepkg 不允许 root 运行）…"));
+        run("chown", &["-R", &user, &pkg_dir])
+            .map_err(|e| format!("调整构建目录所有权失败: {e}"))?;
+        let l = log.clone();
+        let code = run_stream_env_in(
+            Some(&pkg_dir),
+            "runuser",
+            &["-u", &user, "--", "makepkg", "--noconfirm"],
+            crate::backend::pacman::PACMAN_ENV,
+            move |line| l(line),
+        )?;
+        if code != 0 {
+            return Err(format!("makepkg 构建 {pkg} 失败（退出码 {code}）"));
+        }
+        let built: Vec<String> = std::fs::read_dir(&pkg_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map(|x| x == "pkg.tar.zst").unwrap_or(false))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if built.is_empty() {
+            return Err("makepkg 未生成安装包文件".to_string());
+        }
+        log(&format!("安装 {} 个构建产物 …", built.len()));
+        let mut args = vec!["-U", "--noconfirm", "--needed"];
+        args.extend(built.iter().map(|p| p.as_str()));
+        let l = log.clone();
+        let code = run_stream_env(
+            "pacman",
+            &args,
+            crate::backend::pacman::PACMAN_ENV,
+            move |line| l(line),
+        )?;
+        if code != 0 {
+            return Err(format!("pacman -U 安装 {pkg} 失败（退出码 {code}）"));
+        }
+    } else {
+        let l = log.clone();
+        let code = run_stream_in(
+            Some(&pkg_dir),
+            "makepkg",
+            &["-si", "--noconfirm"],
+            move |line| l(line),
+        )?;
+        if code != 0 {
+            return Err(format!("makepkg 构建 {pkg} 失败（退出码 {code}）"));
+        }
     }
     let _ = std::fs::remove_dir_all(&pkg_dir);
     Ok(())

@@ -154,6 +154,9 @@ impl KernelManagerApp {
     }
 
     fn trigger_detection(&mut self) {
+        if self.detection_loading && self.detection_poll.is_some() {
+            return;
+        }
         self.detection_loading = true;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -193,7 +196,7 @@ impl KernelManagerApp {
             update_grub: self.update_grub,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = Worker { rx, running: true };
+        let worker = Worker { rx };
         backend::run_install(selected, opts, tx);
         self.worker = Some(worker);
         ctx.request_repaint();
@@ -226,9 +229,15 @@ impl KernelManagerApp {
                     self.finished = Some(if ok { Ok(summary) } else { Err(summary) });
                     self.stage = (0, 0, String::new());
                     self.progress = 1.0;
+                    self.trigger_detection();
                     if ok && self.auto_reboot {
                         self.reboot_countdown = Some(10.0);
                     }
+                    still_running = false;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.finished = Some(Err("安装进程意外中断（后台线程退出）".to_string()));
                     still_running = false;
                     break;
                 }
@@ -255,11 +264,13 @@ impl KernelManagerApp {
 
     fn elevate(&mut self) {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new("pkexec")
+            let spawned = std::process::Command::new("pkexec")
                 .arg(&exe)
                 .env("KERNEL_MANAGER_ELEVATED", "1")
                 .spawn();
-            std::process::exit(0);
+            if spawned.is_ok() {
+                std::process::exit(0);
+            }
         }
     }
 
@@ -335,7 +346,7 @@ impl KernelManagerApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        !running,
+                        !running && !self.detection_loading,
                         egui::Button::new(RichText::new("⟳ 刷新检测").size(13.0)),
                     )
                     .clicked()
@@ -846,7 +857,7 @@ impl KernelManagerApp {
                 }
             }
         });
-        self.worker = Some(Worker { rx, running: true });
+        self.worker = Some(Worker { rx });
         ctx.request_repaint();
     }
 

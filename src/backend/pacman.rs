@@ -37,14 +37,19 @@ pub fn parse_si(out: &str, key: &str) -> Option<String> {
     None
 }
 
-pub fn pacman_repo_of(pkg: &str) -> Result<Option<String>, String> {
+pub fn package_info(pkg: &str) -> Result<Option<(String, Option<String>)>, String> {
     let out = run_env("pacman", &["--color", "never", "-Si", pkg], PACMAN_ENV)?;
-    Ok(parse_si(&out, "Repository"))
+    let repo = parse_si(&out, "Repository");
+    let version = parse_si(&out, "Version");
+    Ok(repo.map(|r| (r, version)))
+}
+
+pub fn pacman_repo_of(pkg: &str) -> Result<Option<String>, String> {
+    Ok(package_info(pkg)?.map(|(r, _)| r))
 }
 
 pub fn pacman_version_of(pkg: &str) -> Result<Option<String>, String> {
-    let out = run_env("pacman", &["--color", "never", "-Si", pkg], PACMAN_ENV)?;
-    Ok(parse_si(&out, "Version"))
+    Ok(package_info(pkg)?.and_then(|(_, v)| v))
 }
 
 pub fn installed_version(pkg: &str) -> Option<String> {
@@ -74,9 +79,15 @@ pub fn add_cachyos_repo(mirror: &str, log: &LogFn) -> Result<(), String> {
         log("cachyos 源已存在，跳过添加");
         return Ok(());
     }
-    let bak = "/etc/pacman.conf.kernel-manager.bak";
-    std::fs::copy("/etc/pacman.conf", bak).map_err(|e| format!("备份 pacman.conf 失败: {e}"))?;
-    log("已备份 pacman.conf");
+    let bak = format!(
+        "/etc/pacman.conf.kernel-manager.bak.{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    std::fs::copy("/etc/pacman.conf", &bak).map_err(|e| format!("备份 pacman.conf 失败: {e}"))?;
+    log(&format!("已备份 pacman.conf ({bak})"));
     std::fs::write("/etc/pacman.conf", format!("{conf}{}", cachyos_section()))
         .map_err(|e| format!("写入 /etc/pacman.conf 失败: {e}"))?;
     let mirrorlist = format!("Server = {mirror}\n");
