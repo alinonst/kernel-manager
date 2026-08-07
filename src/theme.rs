@@ -80,33 +80,38 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+pub const CJK_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
+    "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Medium.otf",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+    "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+    "/usr/share/fonts/adobe-source-han-sans-cn/SourceHanSansCN-Regular.otf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+];
+
+pub fn find_cjk_font() -> Option<&'static std::path::Path> {
+    CJK_CANDIDATES
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.exists())
+}
+
 pub fn load_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let cjk_candidates = [
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
-        "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Medium.otf",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
-        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-        "/usr/share/fonts/adobe-source-han-sans-cn/SourceHanSansCN-Regular.otf",
-        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-    ];
-    for path in cjk_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
+    if let Some(path) = find_cjk_font().and_then(|p| std::fs::read(p).ok()) {
+        fonts
+            .font_data
+            .insert("cjk".to_string(), FontData::from_owned(path).into());
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts
-                .font_data
-                .insert("cjk".to_string(), FontData::from_owned(bytes).into());
-            for family in [FontFamily::Proportional, FontFamily::Monospace] {
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .push("cjk".to_string());
-            }
-            break;
+                .families
+                .entry(family)
+                .or_default()
+                .push("cjk".to_string());
         }
     }
     ctx.set_fonts(fonts);

@@ -34,6 +34,23 @@ pub fn entry() -> eframe::Result {
                 d.installed.unwrap_or_default()
             );
         }
+        let bl = crate::backend::grub::detect();
+        println!(
+            "引导加载器: {}",
+            bl.map(|b| b.kind.to_string())
+                .unwrap_or_else(|| "未检测到 GRUB/systemd-boot".to_string())
+        );
+        let mirror = crate::backend::pacman::probe_cachyos_mirror();
+        println!(
+            "CachyOS 镜像探测: {}",
+            mirror.unwrap_or_else(|| "所有镜像不可达".to_string())
+        );
+        println!(
+            "CJK 字体: {}",
+            theme::find_cjk_font()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未找到".to_string())
+        );
         return Ok(());
     }
     if !crate::util::is_root()

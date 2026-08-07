@@ -80,3 +80,25 @@ fn mirror_urls_are_wellformed() {
         assert!(m.contains("$arch") && m.contains("$repo"), "{m}");
     }
 }
+
+#[test]
+fn conf_has_repo_detects_sections() {
+    use kernel_manager::backend::pacman::conf_has_repo;
+    let conf = "[options]\nArchitecture = auto\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n";
+    assert!(conf_has_repo(conf, "cachyos"));
+    assert!(conf_has_repo(conf, "core"));
+    assert!(!conf_has_repo(conf, "extra"));
+}
+
+#[test]
+fn cachyos_section_is_wellformed() {
+    use kernel_manager::backend::pacman::{cachyos_section, conf_has_repo};
+    let section = cachyos_section();
+    assert!(section.contains("[cachyos]"));
+    assert!(section.contains("Include = /etc/pacman.d/cachyos-mirrorlist"));
+    assert!(section.contains("SigLevel"));
+    assert!(conf_has_repo(
+        &format!("[options]\nArchitecture = auto\n{section}"),
+        "cachyos"
+    ));
+}

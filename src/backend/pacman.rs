@@ -59,18 +59,25 @@ pub fn repo_enabled(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn cachyos_section() -> String {
+    "\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\nSigLevel = Required DatabaseOptional\n".to_string()
+}
+
+pub fn conf_has_repo(conf: &str, name: &str) -> bool {
+    conf.lines().any(|l| l.trim() == format!("[{name}]"))
+}
+
 pub fn add_cachyos_repo(mirror: &str, log: &LogFn) -> Result<(), String> {
     let conf = std::fs::read_to_string("/etc/pacman.conf")
         .map_err(|e| format!("读取 /etc/pacman.conf 失败: {e}"))?;
-    if conf.lines().any(|l| l.trim() == "[cachyos]") {
+    if conf_has_repo(&conf, "cachyos") {
         log("cachyos 源已存在，跳过添加");
         return Ok(());
     }
     let bak = "/etc/pacman.conf.kernel-manager.bak";
     std::fs::copy("/etc/pacman.conf", bak).map_err(|e| format!("备份 pacman.conf 失败: {e}"))?;
     log("已备份 pacman.conf");
-    let section = "\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\nSigLevel = Required DatabaseOptional\n".to_string();
-    std::fs::write("/etc/pacman.conf", format!("{conf}{section}"))
+    std::fs::write("/etc/pacman.conf", format!("{conf}{}", cachyos_section()))
         .map_err(|e| format!("写入 /etc/pacman.conf 失败: {e}"))?;
     let mirrorlist = format!("Server = {mirror}\n");
     std::fs::write("/etc/pacman.d/cachyos-mirrorlist", mirrorlist)
