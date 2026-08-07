@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Kernel Manager
+Name[zh_CN]=内核管理器
+GenericName=Linux Kernel Manager
+GenericName[zh_CN]=Linux 内核管理器
+Comment=Automated Linux kernel and kernel-branch manager for Arch Linux
+Comment[zh_CN]=Arch Linux 内核及内核分支自动化管理工具
+Exec=kernel-manager
+Icon=kernel-manager
+Terminal=false
+Categories=System;Utility;
+Keywords=kernel;pacman;aur;grub;
+StartupNotify=true
