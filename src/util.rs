@@ -1,25 +1,48 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
-pub type LogFn = Box<dyn Fn(&str) + Send>;
+pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn run_stream(
     program: &str,
     args: &[&str],
-    on_line: impl Fn(&str) + Send + 'static,
+    on_line: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<i32, String> {
-    run_stream_in(None, program, args, on_line)
+    run_stream_env_in(None, program, args, &[], on_line)
+}
+
+pub fn run_stream_env(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    on_line: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<i32, String> {
+    run_stream_env_in(None, program, args, env, on_line)
 }
 
 pub fn run_stream_in(
     cwd: Option<&str>,
     program: &str,
     args: &[&str],
-    on_line: impl Fn(&str) + Send + 'static,
+    on_line: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<i32, String> {
+    run_stream_env_in(cwd, program, args, &[], on_line)
+}
+
+pub fn run_stream_env_in(
+    cwd: Option<&str>,
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    on_line: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<i32, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .envs(env.iter().map(|(k, v)| (*k, *v)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -28,14 +51,17 @@ pub fn run_stream_in(
         .map_err(|e| format!("无法启动 {program}: {e}"))?;
     let stdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");
+    let cb: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(on_line);
+    let cb_out = cb.clone();
+    let cb_err = cb.clone();
     let t_out = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            on_line(&line);
+            cb_out(&line);
         }
     });
     let t_err = std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            on_line(&line);
+            cb_err(&line);
         }
     });
     let status = child.wait().map_err(|e| format!("等待进程失败: {e}"))?;
@@ -45,8 +71,13 @@ pub fn run_stream_in(
 }
 
 pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program)
-        .args(args)
+    run_env(program, args, &[])
+}
+
+pub fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (*k, *v)));
+    let out = cmd
         .output()
         .map_err(|e| format!("无法启动 {program}: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -65,6 +96,10 @@ pub fn run_quiet(program: &str, args: &[&str]) -> Result<(), String> {
     run(program, args).map(|_| ())
 }
 
+pub fn run_quiet_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<(), String> {
+    run_env(program, args, env).map(|_| ())
+}
+
 pub fn exists(program: &str) -> bool {
     Command::new(program)
         .arg("--version")
@@ -76,15 +111,15 @@ pub fn exists(program: &str) -> bool {
 }
 
 pub fn probe_url(url: &str, timeout: Duration) -> bool {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .build();
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .new_agent();
     match agent.get(url).call() {
         Ok(resp) => {
-            let mut body = resp.into_body();
+            let mut reader = resp.into_body().into_reader();
             let mut buf = [0u8; 64];
-            match body.read(&mut buf) {
+            match reader.read(&mut buf) {
                 Ok(n) => n > 0,
                 Err(_) => false,
             }

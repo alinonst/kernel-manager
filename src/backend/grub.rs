@@ -36,8 +36,8 @@ pub fn update(log: &LogFn) -> Result<(), String> {
     match bl.kind {
         "GRUB" => {
             log(&format!("更新 GRUB 配置: {}", bl.config));
-            let code =
-                run_stream("grub-mkconfig", &["-o", &bl.config], |l| log(l)).map_err(|e| e)?;
+            let l = log.clone();
+            let code = run_stream("grub-mkconfig", &["-o", &bl.config], move |line| l(line))?;
             if code != 0 {
                 return Err(format!("grub-mkconfig 退出码 {code}"));
             }
@@ -45,7 +45,8 @@ pub fn update(log: &LogFn) -> Result<(), String> {
         }
         _ => {
             log("检测到 systemd-boot，刷新引导条目");
-            let code = run_stream("bootctl", &["update"], |l| log(l)).map_err(|e| e)?;
+            let l = log.clone();
+            let code = run_stream("bootctl", &["update"], move |line| l(line))?;
             if code != 0 {
                 return Err(format!("bootctl 退出码 {code}"));
             }

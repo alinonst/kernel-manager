@@ -4,6 +4,8 @@ pub mod pacman;
 pub mod system;
 
 use crate::catalog::{KernelBranch, Kind, branch};
+use crate::util::LogFn;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -80,7 +82,7 @@ pub fn detect(b: &'static KernelBranch) -> Detected {
                 installed,
             }
         }
-        Ok(None) => match b.kind {
+        Ok(None) | Err(_) => match b.kind {
             Kind::Cachyos => Detected {
                 branch_id: b.id,
                 source: Source::NeedsCachyos,
@@ -102,17 +104,11 @@ pub fn detect(b: &'static KernelBranch) -> Detected {
                 }
             }
         },
-        Err(e) => Detected {
-            branch_id: b.id,
-            source: Source::Missing,
-            version: Some(format!("错误: {e}")),
-            installed,
-        },
     }
 }
 
 pub fn detect_all() -> Vec<Detected> {
-    crate::catalog::BRANCHES.iter().map(|b| detect(b)).collect()
+    crate::catalog::BRANCHES.iter().map(detect).collect()
 }
 
 pub struct Options {
@@ -125,6 +121,12 @@ pub struct Worker {
     pub running: bool,
 }
 
+impl Default for Worker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Worker {
     pub fn new() -> Self {
         let (_tx, rx) = channel();
@@ -132,13 +134,13 @@ impl Worker {
     }
 }
 
-fn emitter(tx: Sender<Event>) -> impl Fn(&str) {
-    move |line: &str| {
+fn emitter(tx: Sender<Event>) -> LogFn {
+    Arc::new(move |line: &str| {
         let _ = tx.send(Event::Log {
             level: Level::Info,
             msg: line.to_string(),
         });
-    }
+    })
 }
 
 struct PlanGroup {
@@ -148,7 +150,7 @@ struct PlanGroup {
     needs_refresh: bool,
 }
 
-fn build_plan(selected: &[String], with_headers: bool, tx: &Sender<Event>) -> PlanGroup {
+fn build_plan(selected: &[String], _with_headers: bool, tx: &Sender<Event>) -> PlanGroup {
     let mut plan = PlanGroup {
         pacman_pkgs: Vec::new(),
         aur_pkgs: Vec::new(),
@@ -166,9 +168,6 @@ fn build_plan(selected: &[String], with_headers: bool, tx: &Sender<Event>) -> Pl
                     msg: format!("{pkg} 位于 {repo} 源，使用 pacman 安装"),
                 });
                 plan.pacman_pkgs.push(pkg.clone());
-                if with_headers && pacman::headers_available(pkg) {
-                    plan.pacman_pkgs.push(pacman::header_pkg(pkg));
-                }
             }
             Ok(None) if b.kind == Kind::Cachyos => {
                 let _ = tx.send(Event::Log {
@@ -178,9 +177,6 @@ fn build_plan(selected: &[String], with_headers: bool, tx: &Sender<Event>) -> Pl
                 plan.needs_cachyos = true;
                 plan.needs_refresh = true;
                 plan.pacman_pkgs.push(pkg.clone());
-                if with_headers && pacman::headers_available(pkg) {
-                    plan.pacman_pkgs.push(pacman::header_pkg(pkg));
-                }
             }
             _ => {
                 let _ = tx.send(Event::Log {
@@ -220,27 +216,25 @@ pub fn run_install(selected: Vec<String>, opts: Options, tx: Sender<Event>) {
 
         stage(1, "分析安装来源", &tx);
         let mut plan = build_plan(&selected, opts.with_headers, &tx);
-        let mut mirror: Option<String> = None;
 
         if plan.needs_cachyos {
             stage(2, "添加 CachyOS 软件源与密钥", &tx);
             let log = emitter(tx.clone());
-            mirror = match pacman::probe_cachyos_mirror() {
+            let mirror = pacman::probe_cachyos_mirror();
+            match &mirror {
                 Some(m) => {
                     let _ = tx.send(Event::Log {
                         level: Level::Ok,
                         msg: format!("检测到可用镜像: {m}"),
                     });
-                    Some(m)
                 }
                 None => {
                     let _ = tx.send(Event::Log {
                         level: Level::Warn,
                         msg: "所有镜像探测失败，尝试官方源".to_string(),
                     });
-                    None
                 }
-            };
+            }
             let m = mirror.unwrap_or_else(|| pacman::CACHYOS_MIRRORS[1].to_string());
             if let Err(e) = pacman::add_cachyos_repo(&m, &log) {
                 fail(&tx, format!("添加 CachyOS 源失败: {e}"));
@@ -256,7 +250,6 @@ pub fn run_install(selected: Vec<String>, opts: Options, tx: Sender<Event>) {
 
         if plan.needs_refresh {
             stage(3, "刷新软件仓库", &tx);
-            let log = emitter(tx.clone());
             if let Err(e) = pacman::refresh() {
                 fail(&tx, e);
                 return;
@@ -266,11 +259,27 @@ pub fn run_install(selected: Vec<String>, opts: Options, tx: Sender<Event>) {
         if !plan.pacman_pkgs.is_empty() {
             stage(
                 3,
-                format!("pacman 安装内核 ({} 个包)", plan.pacman_pkgs.len()),
+                &format!("pacman 安装内核 ({} 个包)", plan.pacman_pkgs.len()),
                 &tx,
             );
+            let mut pkgs = plan.pacman_pkgs.clone();
+            if opts.with_headers {
+                let bases = pkgs.clone();
+                for p in &bases {
+                    if !p.ends_with("-headers") && pacman::headers_available(p) {
+                        let h = pacman::header_pkg(p);
+                        if !pkgs.contains(&h) {
+                            let _ = tx.send(Event::Log {
+                                level: Level::Info,
+                                msg: format!("将同时安装头文件包: {h}"),
+                            });
+                            pkgs.push(h);
+                        }
+                    }
+                }
+            }
             let log = emitter(tx.clone());
-            if let Err(e) = pacman::pacman_install(&plan.pacman_pkgs, &log) {
+            if let Err(e) = pacman::pacman_install(&pkgs, &log) {
                 fail(&tx, e);
                 return;
             }
@@ -279,7 +288,7 @@ pub fn run_install(selected: Vec<String>, opts: Options, tx: Sender<Event>) {
         if !plan.aur_pkgs.is_empty() {
             stage(
                 4,
-                format!("AUR 构建安装 ({} 个包)", plan.aur_pkgs.len()),
+                &format!("AUR 构建安装 ({} 个包)", plan.aur_pkgs.len()),
                 &tx,
             );
             for pkg in &plan.aur_pkgs {

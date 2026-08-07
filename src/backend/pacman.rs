@@ -1,5 +1,7 @@
-use crate::util::{LogFn, run, run_quiet, run_stream};
+use crate::util::{LogFn, run_env, run_quiet, run_quiet_env, run_stream, run_stream_env};
 use std::time::Duration;
+
+pub const PACMAN_ENV: &[(&str, &str)] = &[("LC_ALL", "C")];
 
 pub const CACHYOS_KEY_ID: &str = "F3B607488DB35A47";
 pub const CACHYOS_KEYSERVERS: &[&str] =
@@ -26,30 +28,29 @@ pub fn probe_cachyos_mirror() -> Option<String> {
 pub fn parse_si(out: &str, key: &str) -> Option<String> {
     for line in out.lines() {
         let line = line.trim();
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim() == key {
-                return Some(v.trim().to_string());
-            }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim() == key
+        {
+            return Some(v.trim().to_string());
         }
     }
     None
 }
 
 pub fn pacman_repo_of(pkg: &str) -> Result<Option<String>, String> {
-    let out = run("pacman", &["-Si", pkg])?;
+    let out = run_env("pacman", &["--color", "never", "-Si", pkg], PACMAN_ENV)?;
     Ok(parse_si(&out, "Repository"))
 }
 
 pub fn pacman_version_of(pkg: &str) -> Result<Option<String>, String> {
-    let out = run("pacman", &["-Si", pkg])?;
+    let out = run_env("pacman", &["--color", "never", "-Si", pkg], PACMAN_ENV)?;
     Ok(parse_si(&out, "Version"))
 }
 
 pub fn installed_version(pkg: &str) -> Option<String> {
-    run("pacman", &["-Q", pkg])
+    run_env("pacman", &["--color", "never", "-Q", pkg], PACMAN_ENV)
         .ok()
-        .and_then(|out| out.trim().split_once(' '))
-        .map(|(_, v)| v.to_string())
+        .and_then(|out| out.trim().split_once(' ').map(|(_, v)| v.to_string()))
 }
 
 pub fn repo_enabled(name: &str) -> bool {
@@ -68,9 +69,7 @@ pub fn add_cachyos_repo(mirror: &str, log: &LogFn) -> Result<(), String> {
     let bak = "/etc/pacman.conf.kernel-manager.bak";
     std::fs::copy("/etc/pacman.conf", bak).map_err(|e| format!("备份 pacman.conf 失败: {e}"))?;
     log("已备份 pacman.conf");
-    let section = format!(
-        "\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\nSigLevel = Required DatabaseOptional\n"
-    );
+    let section = "\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\nSigLevel = Required DatabaseOptional\n".to_string();
     std::fs::write("/etc/pacman.conf", format!("{conf}{section}"))
         .map_err(|e| format!("写入 /etc/pacman.conf 失败: {e}"))?;
     let mirrorlist = format!("Server = {mirror}\n");
@@ -89,10 +88,11 @@ pub fn setup_cachyos_keyring(log: &LogFn) -> Result<(), String> {
     let mut last_err = String::new();
     for server in CACHYOS_KEYSERVERS {
         log(&format!("从 {server} 拉取 CachyOS 签名密钥…"));
+        let l = log.clone();
         match run_stream(
             "pacman-key",
             &["--recv-keys", CACHYOS_KEY_ID, "--keyserver", server],
-            |l| log(l),
+            move |line| l(line),
         ) {
             Ok(0) => {
                 run_quiet("pacman-key", &["--lsign-key", CACHYOS_KEY_ID])
@@ -108,13 +108,21 @@ pub fn setup_cachyos_keyring(log: &LogFn) -> Result<(), String> {
 }
 
 pub fn refresh() -> Result<(), String> {
-    run_quiet("pacman", &["-Sy", "--noconfirm"]).map_err(|e| format!("刷新软件源失败: {e}"))
+    run_quiet_env(
+        "pacman",
+        &["--color", "never", "-Sy", "--noconfirm"],
+        PACMAN_ENV,
+    )
+    .map_err(|e| format!("刷新软件源失败: {e}"))
 }
 
 pub fn pacman_install(pkgs: &[String], log: &LogFn) -> Result<(), String> {
     let mut args = vec!["-S", "--noconfirm", "--needed"];
     args.extend(pkgs.iter().map(|s| s.as_str()));
-    let code = run_stream("pacman", &args, |l| log(l)).map_err(|e| e)?;
+    let code = {
+        let l = log.clone();
+        run_stream_env("pacman", &args, PACMAN_ENV, move |line| l(line))
+    }?;
     if code != 0 {
         return Err(format!("pacman 安装失败（退出码 {code}）"));
     }

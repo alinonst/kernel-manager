@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align, Color32, ComboBox, CornerRadius, FontId, Id, Layout, RichText, ScrollArea, Sense,
     Stroke, Vec2,
 };
+use std::sync::Arc;
 
 pub fn entry() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
@@ -22,26 +23,37 @@ pub fn entry() -> eframe::Result {
         );
         return Ok(());
     }
+    if args.iter().any(|a| a == "--probe") {
+        println!("{:24} {:<18} {:<14} 已安装", "分支", "来源", "可用版本");
+        for d in backend::detect_all() {
+            println!(
+                "{:24} {:<18} {:<14} {}",
+                d.branch_id,
+                d.source.label(),
+                d.version.unwrap_or_default(),
+                d.installed.unwrap_or_default()
+            );
+        }
+        return Ok(());
+    }
     if !crate::util::is_root()
         && !args.iter().any(|a| a == "--no-elevate")
         && std::env::var("KERNEL_MANAGER_ELEVATED").unwrap_or_default() != "1"
         && crate::util::exists("pkexec")
+        && let Ok(exe) = std::env::current_exe()
     {
-        if let Ok(exe) = std::env::current_exe() {
-            let mut cmd = std::process::Command::new("pkexec");
-            cmd.arg(&exe).env("KERNEL_MANAGER_ELEVATED", "1");
-            let rest: Vec<String> = args
-                .iter()
-                .filter(|a| *a != "--no-elevate")
-                .cloned()
-                .collect();
-            if !rest.is_empty() {
-                cmd.args(&rest);
-            }
-            match cmd.spawn() {
-                Ok(_) => return Ok(()),
-                Err(_) => {}
-            }
+        let mut cmd = std::process::Command::new("pkexec");
+        cmd.arg(&exe).env("KERNEL_MANAGER_ELEVATED", "1");
+        let rest: Vec<String> = args
+            .iter()
+            .filter(|a| *a != "--no-elevate")
+            .cloned()
+            .collect();
+        if !rest.is_empty() {
+            cmd.args(&rest);
+        }
+        if cmd.spawn().is_ok() {
+            return Ok(());
         }
     }
 
@@ -66,7 +78,6 @@ pub fn entry() -> eframe::Result {
 pub struct KernelManagerApp {
     detected: Vec<Detected>,
     detection_loading: bool,
-    detection_error: Option<String>,
     selected: std::collections::HashSet<String>,
     expanded: std::collections::HashSet<String>,
     detection_poll: Option<std::sync::mpsc::Receiver<Vec<Detected>>>,
@@ -85,13 +96,18 @@ pub struct KernelManagerApp {
     kernel_now: String,
 }
 
+impl Default for KernelManagerApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KernelManagerApp {
     pub fn new() -> Self {
         let rooted = crate::util::is_root();
         let mut app = KernelManagerApp {
             detected: Vec::new(),
             detection_loading: false,
-            detection_error: None,
             selected: std::collections::HashSet::new(),
             expanded: std::collections::HashSet::new(),
             detection_poll: None,
@@ -122,7 +138,6 @@ impl KernelManagerApp {
 
     fn trigger_detection(&mut self) {
         self.detection_loading = true;
-        self.detection_error = None;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(backend::detect_all());
@@ -131,12 +146,16 @@ impl KernelManagerApp {
     }
 
     fn poll_detection(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.detection_poll {
-            if let Ok(list) = rx.try_recv() {
+        let Some(rx) = self.detection_poll.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(list) => {
                 self.detected = list;
                 self.detection_loading = false;
-                self.detection_poll = None;
-            } else {
+            }
+            Err(_) => {
+                self.detection_poll = Some(rx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
         }
@@ -164,7 +183,10 @@ impl KernelManagerApp {
     }
 
     fn poll_worker(&mut self, ctx: &egui::Context) {
-        let Some(worker) = &self.worker else { return };
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let mut still_running = true;
         loop {
             match worker.rx.try_recv() {
                 Ok(Event::Log { level, msg }) => {
@@ -185,18 +207,19 @@ impl KernelManagerApp {
                 }
                 Ok(Event::Finished { ok, summary }) => {
                     self.finished = Some(if ok { Ok(summary) } else { Err(summary) });
-                    self.worker = None;
                     self.stage = (0, 0, String::new());
                     self.progress = 1.0;
                     if ok && self.auto_reboot {
                         self.reboot_countdown = Some(10.0);
                     }
-                    ctx.request_repaint();
+                    still_running = false;
+                    break;
                 }
                 Err(_) => break,
             }
         }
-        if self.worker.is_some() {
+        if still_running {
+            self.worker = Some(worker);
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
@@ -247,7 +270,7 @@ impl eframe::App for KernelManagerApp {
             .default_width(370.0)
             .max_width(480.0)
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(PANEL)
                     .inner_margin(egui::Margin::same(12)),
             )
@@ -261,7 +284,7 @@ impl eframe::App for KernelManagerApp {
             .min_height(120.0)
             .max_height(420.0)
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(PANEL)
                     .inner_margin(egui::Margin::same(10)),
             )
@@ -271,7 +294,7 @@ impl eframe::App for KernelManagerApp {
 
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(theme::BG)
                     .inner_margin(egui::Margin::same(16)),
             )
@@ -279,8 +302,8 @@ impl eframe::App for KernelManagerApp {
                 self.center(ui, running, ctx);
             });
 
-        if let Some(res) = &self.finished {
-            self.result_window(ctx, res);
+        if let Some(res) = self.finished.clone() {
+            self.result_window(ctx, &res);
         }
         if let Some(c) = self.reboot_countdown {
             self.reboot_window(ctx, c);
@@ -349,9 +372,31 @@ impl KernelManagerApp {
         tags: &str,
         running: bool,
     ) {
-        let detected = self.detected.iter().find(|d| d.branch_id == pkg);
         let is_selected = self.selected.contains(pkg);
         let is_expanded = self.expanded.contains(pkg);
+        let status: (String, Color32) = match self.detected.iter().find(|d| d.branch_id == pkg) {
+            Some(d) => {
+                let installed = d.installed.as_deref().unwrap_or("");
+                if !installed.is_empty() {
+                    (format!("已安装 {installed}"), GREEN)
+                } else {
+                    match &d.source {
+                        Source::Missing => ("不可用".to_string(), RED),
+                        Source::NeedsCachyos => ("需添加 CachyOS 源".to_string(), YELLOW),
+                        _ => (d.source.label(), TEXT_DIM),
+                    }
+                }
+            }
+            None if self.detection_loading => ("检测中…".to_string(), TEXT_DIM),
+            None => (String::new(), TEXT_DIM),
+        };
+        let source_label = self
+            .detected
+            .iter()
+            .find(|d| d.branch_id == pkg)
+            .map(|d| d.source.label())
+            .unwrap_or_default();
+        let version = self.version_of(pkg);
         let fade = theme::anim(
             ui.ctx(),
             Id::new(("bg", pkg)),
@@ -365,10 +410,10 @@ impl KernelManagerApp {
             (60.0 * fade + 30.0 * (1.0 - fade)) as u8,
         );
 
-        let row = egui::Frame::none()
+        let row = egui::Frame::NONE
             .fill(bg)
             .stroke(Stroke::new(
-                1.0,
+                1.0_f32,
                 if is_selected {
                     ACCENT.gamma_multiply(0.6)
                 } else {
@@ -387,24 +432,7 @@ impl KernelManagerApp {
                             theme::tag(ui, tags, VIOLET);
                         }
                     });
-                    let (status, color) = match detected {
-                        Some(d) => {
-                            let installed = d.installed.as_deref().unwrap_or("");
-                            if !installed.is_empty() {
-                                (format!("已安装 {installed}"), GREEN)
-                            } else {
-                                match &d.source {
-                                    Source::Missing => ("不可用".to_string(), RED),
-                                    Source::NeedsCachyos => {
-                                        ("需添加 CachyOS 源".to_string(), YELLOW)
-                                    }
-                                    _ => (d.source.label(), TEXT_DIM),
-                                }
-                            }
-                        }
-                        None if self.detection_loading => ("检测中…".to_string(), TEXT_DIM),
-                        None => (String::new(), TEXT_DIM),
-                    };
+                    let (status, color) = status.clone();
                     ui.label(RichText::new(status).size(11.0).color(color));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -439,9 +467,9 @@ impl KernelManagerApp {
             let fade = theme::ease(theme::anim(ui.ctx(), Id::new(("exp", pkg)), 1.0, 0.25));
             let alpha = (255.0 * fade) as u8;
             ui.add_space(2.0);
-            let frame = egui::Frame::none()
+            let frame = egui::Frame::NONE
                 .fill(PANEL_SOFT)
-                .stroke(Stroke::new(1.0, BORDER))
+                .stroke(Stroke::new(1.0_f32, BORDER))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(10, 8));
             frame.show(ui, |ui| {
@@ -460,12 +488,12 @@ impl KernelManagerApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("可用版本").size(11.0).color(TEXT_DIM));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let version = self.version_of(pkg);
                         ComboBox::from_id_salt(("ver", pkg))
-                            .selected_text(RichText::new(version).size(12.0))
+                            .selected_text(RichText::new(version.clone()).size(12.0))
                             .width(150.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_label(true, RichText::new(version).size(12.0));
+                                ui.selectable_label(true, RichText::new(version).size(12.0))
+                                    .clicked();
                                 ui.label(
                                     RichText::new("跟随源最新版本").size(10.0).color(TEXT_DIM),
                                 );
@@ -473,7 +501,6 @@ impl KernelManagerApp {
                     });
                 });
                 ui.add_space(2.0);
-                let source_label = detected.map(|d| d.source.label()).unwrap_or_default();
                 ui.label(
                     RichText::new(format!("来源: {source_label}"))
                         .size(11.0)
@@ -492,7 +519,7 @@ impl KernelManagerApp {
     fn pill_checkbox(
         &mut self,
         ui: &mut egui::Ui,
-        id: Id,
+        _id: Id,
         pkg: &str,
         checked: bool,
         running: bool,
@@ -509,7 +536,8 @@ impl KernelManagerApp {
         painter.rect_stroke(
             rect.shrink(1.0),
             CornerRadius::same(6),
-            Stroke::new(1.5, if checked { ACCENT } else { BORDER }),
+            Stroke::new(1.5_f32, if checked { ACCENT } else { BORDER }),
+            egui::StrokeKind::Inside,
         );
         if anim > 0.02 {
             let fill = ACCENT.gamma_multiply(0.35 + 0.65 * anim);
@@ -554,9 +582,9 @@ impl KernelManagerApp {
             });
         });
         ui.add_space(2.0);
-        let frame = egui::Frame::none()
+        let frame = egui::Frame::NONE
             .fill(theme::BG_SOFT)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(10, 8));
         frame.show(ui, |ui| {
@@ -602,9 +630,9 @@ impl KernelManagerApp {
         ui.add_space(6.0);
 
         if !self.rooted {
-            let frame = egui::Frame::none()
+            let frame = egui::Frame::NONE
                 .fill(YELLOW.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0, YELLOW.gamma_multiply(0.5)))
+                .stroke(Stroke::new(1.0_f32, YELLOW.gamma_multiply(0.5)))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(12, 8));
             frame.show(ui, |ui| {
@@ -625,9 +653,9 @@ impl KernelManagerApp {
             ui.add_space(6.0);
         }
 
-        let summary_frame = egui::Frame::none()
+        let summary_frame = egui::Frame::NONE
             .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 12));
         summary_frame.show(ui, |ui| {
@@ -659,9 +687,9 @@ impl KernelManagerApp {
         });
         ui.add_space(10.0);
 
-        let action_frame = egui::Frame::none()
+        let action_frame = egui::Frame::NONE
             .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 12));
         action_frame.show(ui, |ui| {
@@ -703,9 +731,9 @@ impl KernelManagerApp {
         });
         ui.add_space(10.0);
 
-        let prog_frame = egui::Frame::none()
+        let prog_frame = egui::Frame::NONE
             .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 12));
         prog_frame.show(ui, |ui| {
@@ -771,13 +799,14 @@ impl KernelManagerApp {
         self.progress = 0.3;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let log = move |l: &str| {
-                let _ = tx.send(Event::Log {
+            let tx_log = tx.clone();
+            let log: crate::util::LogFn = Arc::new(move |l: &str| {
+                let _ = tx_log.send(Event::Log {
                     level: Level::Info,
                     msg: l.to_string(),
                 });
-            };
-            match crate::backend::grub::update(&Box::new(log)) {
+            });
+            match crate::backend::grub::update(&log) {
                 Ok(()) => {
                     let _ = tx.send(Event::Log {
                         level: Level::Ok,
@@ -810,13 +839,12 @@ impl KernelManagerApp {
             Err(e) => (false, e.clone()),
         };
         let color = if ok { GREEN } else { RED };
-        let mut open = true;
+        let mut close_clicked = false;
         egui::Window::new("完成")
             .id(Id::new("result"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(
@@ -835,12 +863,12 @@ impl KernelManagerApp {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(RichText::new("关闭").size(13.0)).clicked() {
-                            open = false;
+                            close_clicked = true;
                         }
                     });
                 });
             });
-        if !open {
+        if close_clicked {
             self.finished = None;
         }
     }

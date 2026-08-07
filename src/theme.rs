@@ -23,29 +23,28 @@ pub fn apply(ctx: &egui::Context) {
     style.visuals.dark_mode = true;
     style.visuals.panel_fill = BG;
     style.visuals.window_fill = PANEL;
-    style.visuals.window_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
     style.visuals.window_corner_radius = CornerRadius::same(12);
-    style.visuals.window_shadow.offset = Vec2::new(0.0, 12.0);
     style.visuals.extreme_bg_color = BG_SOFT;
     style.visuals.faint_bg_color = BG_SOFT;
     style.visuals.code_bg_color = BG_SOFT;
     style.visuals.selection.bg_fill = ACCENT_SOFT;
-    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.noninteractive.bg_fill = PANEL_SOFT;
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.inactive.bg_fill = PANEL_SOFT;
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = PANEL;
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT);
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_SOFT);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_SOFT);
     style.visuals.widgets.active.bg_fill = ACCENT_SOFT;
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.5, ACCENT);
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, ACCENT);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.open.bg_fill = PANEL;
-    style.visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
-    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER);
     style.visuals.slider_trailing_fill = true;
     style.visuals.hyperlink_color = ACCENT;
     style.visuals.override_text_color = Some(TEXT);
@@ -54,7 +53,8 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.window_margin = Margin::same(12);
     style.spacing.interact_size.y = 26.0;
     style.text_styles = {
-        let mut ts = egui::TextStyles::default();
+        let mut ts: std::collections::BTreeMap<egui::TextStyle, FontId> =
+            std::collections::BTreeMap::new();
         ts.insert(
             egui::TextStyle::Heading,
             FontId::new(20.0, FontFamily::Proportional),
@@ -131,17 +131,17 @@ pub fn spinner(ui: &mut egui::Ui, radius: f32, color: Color32) {
     let center = rect.center();
     let painter = ui.painter();
     let t = ui.input(|i| i.time as f32) * 3.0;
-    painter.circle_stroke(center, radius, Stroke::new(2.0, BORDER));
+    painter.circle_stroke(center, radius, Stroke::new(2.0_f32, BORDER));
     let start = t * std::f32::consts::TAU;
     let len = 2.2;
-    painter.arc(
-        center,
-        radius,
-        start,
-        start + len,
-        24,
-        Stroke::new(2.5, color),
-    );
+    let n = 24;
+    let points: Vec<egui::Pos2> = (0..=n)
+        .map(|i| {
+            let a = start + len * i as f32 / n as f32;
+            center + Vec2::angled(a) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(2.5_f32, color)));
 }
 
 pub fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
@@ -163,7 +163,7 @@ pub fn accent_line(ui: &mut egui::Ui, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 2.0), egui::Sense::hover());
     let painter = ui.painter();
     let t = ui.input(|i| i.time as f32) * 0.9;
-    let phase = (t % 1.0) as f32;
+    let phase = t % 1.0;
     let g = 1.0 - (phase - 0.5).abs() * 2.0;
     let g = g.clamp(0.0, 1.0);
     let color = egui::Color32::from_rgba_unmultiplied(
