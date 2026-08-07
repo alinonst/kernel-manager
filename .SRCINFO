@@ -1,0 +1,27 @@
+pkgbase = kernel-manager-git
+	pkgdesc = Automated Linux kernel and kernel-branch manager for Arch Linux (GUI, AGPL-3.0)
+	pkgver = 0.1.0.r0.ge35cfa3
+	pkgrel = 1
+	url = https://github.com/kernel-manager/kernel-manager
+	arch = x86_64
+	license = AGPL-3.0-only
+	makedepends = git
+	makedepends = cargo
+	makedepends = rust
+	depends = pacman
+	depends = grub
+	depends = polkit
+	depends = fontconfig
+	depends = ttf-dejavu
+	depends = gcc
+	depends = make
+	optdepends = paru: recommended AUR helper for building kernel packages from the AUR
+	optdepends = yay: alternative AUR helper
+	optdepends = base-devel: required when installing AUR packages via makepkg without an AUR helper
+	optdepends = noto-fonts-cjk: CJK font for the Chinese interface
+	provides = kernel-manager
+	conflicts = kernel-manager
+	source = kernel-manager-git::git+https://github.com/kernel-manager/kernel-manager.git
+	sha256sums = SKIP
+
+pkgname = kernel-manager-git

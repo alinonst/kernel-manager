@@ -3,7 +3,7 @@
 
 pkgname=kernel-manager-git
 pkgdesc="Automated Linux kernel and kernel-branch manager for Arch Linux (GUI, AGPL-3.0)"
-pkgver=0.1.0.r0.g0000000
+pkgver=0.1.0.r0.ge35cfa3
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/kernel-manager/kernel-manager"
