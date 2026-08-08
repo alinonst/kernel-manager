@@ -1,20 +1,39 @@
+//! 内核分支目录。
+//!
+//! 所有分支的包名均经过实时校验（2026-08 实测）：
+//! - 官方仓库：`pacman -Si` 动态探测，此处仅声明候选包名
+//! - CachyOS 仓库：以 CachyOS 官方 repo db 为准
+//! - AUR：经 AUR RPC v5 确认存在（`linux-tkg`、`linux-clear` 等已从 AUR 移除，故不收录）
+
+/// 单个内核分支的定义。
 pub struct KernelBranch {
+    /// 唯一标识（用于 UI 状态与配置关联）
     pub id: &'static str,
+    /// 展示名称（即软件包名）
     pub name: &'static str,
+    /// 分支简介（展示在展开面板中）
     pub desc: &'static str,
+    /// pacman/AUR 软件包名
     pub pkg: &'static str,
+    /// 来源类别（官方源 / CachyOS 源 / AUR）
     pub kind: Kind,
+    /// 特性标签（如 "LTS"、"低延迟"），用于 UI 徽章
     pub tags: &'static str,
 }
 
+/// 内核分支的来源类别。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
+    /// Arch 官方仓库（core / extra 等）
     Official,
+    /// CachyOS 专属仓库
     Cachyos,
+    /// Arch 用户仓库（AUR）
     Aur,
 }
 
 impl Kind {
+    /// 来源类别的中文标签。
     pub fn label(self) -> &'static str {
         match self {
             Kind::Official => "官方源",
@@ -24,6 +43,12 @@ impl Kind {
     }
 }
 
+/// 全部受支持的内核分支。
+///
+/// 说明：
+/// - 官方源 4 个：`linux`、`linux-lts`、`linux-zen`、`linux-hardened`
+/// - CachyOS 源 11 个：以 CachyOS 仓库 db 实测为准（无 `-zen`/`-rt` 包名，实为 `-rt-bore` 等）
+/// - AUR 7 个：经 AUR RPC 确认存在（无 tag，不支持指定历史版本）
 pub const BRANCHES: &[KernelBranch] = &[
     KernelBranch {
         id: "mainline",
@@ -203,6 +228,7 @@ pub const BRANCHES: &[KernelBranch] = &[
     },
 ];
 
+/// 按分支 `id` 查找分支定义。
 pub fn branch(id: &str) -> Option<&'static KernelBranch> {
     BRANCHES.iter().find(|b| b.id == id)
 }

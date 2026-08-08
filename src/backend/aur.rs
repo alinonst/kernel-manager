@@ -1,13 +1,21 @@
+//! AUR 后端：版本查询（AUR RPC v5）、AUR 助手发现、makepkg 构建安装。
+//!
+//! 已知事实（2026-08 实测）：
+//! - AUR 仓库不保留版本 tag（`git ls-remote --tags` 为空），因此 AUR 分支不支持指定历史版本；
+//! - `makepkg` 拒绝以 root 运行，提权后须以普通用户构建再以 root 安装。
+
 use crate::util::{
     LogFn, exists, run, run_stream, run_stream_env, run_stream_env_in, run_stream_in,
 };
 use serde::Deserialize;
 
+/// AUR RPC v5 `type=info` 响应包装。
 #[derive(Deserialize)]
 pub struct AurResponse {
     pub results: Vec<AurResult>,
 }
 
+/// AUR 软件包信息条目（仅取需要的字段，其余忽略）。
 #[derive(Deserialize)]
 pub struct AurResult {
     #[serde(default, rename = "Name")]
@@ -16,6 +24,9 @@ pub struct AurResult {
     pub version: Option<String>,
 }
 
+/// 查询 AUR 软件包最新版本（带一次重试）。
+///
+/// `base` 为 AUR 根地址（默认官方，可配置为第三方镜像）。
 pub fn aur_version(pkg: &str, base: &str) -> Option<String> {
     let url = format!("{base}/rpc/?v=5&type=info&arg[]={pkg}");
     for _ in 0..2 {
@@ -43,14 +54,19 @@ pub fn aur_version(pkg: &str, base: &str) -> Option<String> {
     None
 }
 
+/// 判断软件包是否存在于 AUR。
 pub fn aur_exists(pkg: &str, base: &str) -> bool {
     aur_version(pkg, base).is_some()
 }
 
+/// 头文件包名（AUR 包同样有 `-headers` 变体）。
 pub fn header_pkg(pkg: &str) -> String {
     format!("{pkg}-headers")
 }
 
+/// 在 PATH 与常见用户目录（`~/bin`、`~/.cargo/bin`）中查找 AUR 助手完整路径。
+///
+/// 提权（pkexec）后 PATH 可能不包含用户目录，需要主动扫描 `/home/*`。
 fn find_helper(helper: &str) -> Option<String> {
     if exists(helper) {
         return Some(helper.to_string());
@@ -68,10 +84,15 @@ fn find_helper(helper: &str) -> Option<String> {
     None
 }
 
+/// 发现可用的 AUR 助手（paru 优先，其次 yay）。
 fn aur_helper() -> Option<String> {
     ["paru", "yay"].iter().find_map(|h| find_helper(h))
 }
 
+/// 确定用于 makepkg 构建的非 root 用户。
+///
+/// 优先级：`SUDO_USER` / `LOGNAME` 环境变量 → `/etc/passwd` 中第一个
+/// uid≥1000 且拥有真实 shell 的用户（过滤 nologin/false）。
 fn find_build_user() -> Option<String> {
     for var in ["SUDO_USER", "LOGNAME"] {
         if let Ok(u) = std::env::var(var)
@@ -92,6 +113,14 @@ fn find_build_user() -> Option<String> {
     })
 }
 
+/// 安装 AUR 软件包。
+///
+/// 策略：
+/// 1. 未指定版本且有 paru/yay → 使用 AUR 助手（`-S --noconfirm --needed`）
+/// 2. 否则克隆 AUR git 仓库（`base/<pkg>.git`）后用 makepkg 构建：
+///    - root 下：`chown` 包目录给普通用户 → `runuser` 以该用户 `makepkg` →
+///      收集构建产物 → root `pacman -U` 安装
+///    - 非 root 下：直接 `makepkg -si`
 pub fn aur_install(
     pkg: &str,
     version: Option<&str>,
@@ -121,6 +150,7 @@ pub fn aur_install(
     std::fs::create_dir_all(dir).map_err(|e| format!("创建 {dir} 失败: {e}"))?;
     let pkg_dir = format!("{dir}/{pkg}");
     let _ = std::fs::remove_dir_all(&pkg_dir);
+    // 不指定版本时浅克隆即可；指定版本（未支持）时需完整历史，此处保持浅克隆
     let mut clone_args = vec!["clone"];
     if version.is_none() {
         clone_args.extend(["--depth", "1"]);
@@ -134,6 +164,7 @@ pub fn aur_install(
         return Err(format!("克隆 AUR 包 {pkg} 失败（退出码 {code}）"));
     }
     if crate::util::is_root() {
+        // makepkg 拒绝 root：chown 后以普通用户构建，再由 root 安装产物
         let user = find_build_user().ok_or_else(|| {
             "无法确定用于构建 AUR 包的非 root 用户，请安装 paru 或 yay".to_string()
         })?;
@@ -151,6 +182,7 @@ pub fn aur_install(
         if code != 0 {
             return Err(format!("makepkg 构建 {pkg} 失败（退出码 {code}）"));
         }
+        // 收集构建产物（*.pkg.tar.zst）
         let built: Vec<String> = std::fs::read_dir(&pkg_dir)
             .map_err(|e| e.to_string())?
             .filter_map(|e| e.ok())
@@ -162,7 +194,7 @@ pub fn aur_install(
             return Err("makepkg 未生成安装包文件".to_string());
         }
         log(&format!("安装 {} 个构建产物 …", built.len()));
-        let mut args = vec!["-U", "--noconfirm", "--needed"];
+        let mut args = vec!["--color", "never", "-U", "--noconfirm", "--needed"];
         args.extend(built.iter().map(|p| p.as_str()));
         let l = log.clone();
         let code = run_stream_env(

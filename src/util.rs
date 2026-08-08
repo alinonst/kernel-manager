@@ -1,10 +1,16 @@
+//! 通用工具：命令执行（流式输出）、网络可达性探测、权限判断。
+
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// 日志回调类型：`Arc<dyn Fn(&str)>`，可克隆后跨线程传入子进程输出流。
 pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// 以当前工作目录流式运行命令，stdout/stderr 逐行回调。
+///
+/// 返回进程退出码；仅当进程无法启动时才返回 `Err`。
 pub fn run_stream(
     program: &str,
     args: &[&str],
@@ -13,6 +19,7 @@ pub fn run_stream(
     run_stream_env_in(None, program, args, &[], on_line)
 }
 
+/// 流式运行命令并附加环境变量（供 pacman 的 `LC_ALL=C` 使用）。
 pub fn run_stream_env(
     program: &str,
     args: &[&str],
@@ -22,6 +29,7 @@ pub fn run_stream_env(
     run_stream_env_in(None, program, args, env, on_line)
 }
 
+/// 在指定工作目录中流式运行命令（供 makepkg 等需要在包目录内执行的场景）。
 pub fn run_stream_in(
     cwd: Option<&str>,
     program: &str,
@@ -31,6 +39,12 @@ pub fn run_stream_in(
     run_stream_env_in(cwd, program, args, &[], on_line)
 }
 
+/// 流式运行命令的完整实现：工作目录 + 环境变量。
+///
+/// 实现细节：stdout/stderr 各起一个线程逐行回调，主线程等待进程结束。
+/// 回调被包装为 `Arc<dyn Fn>` 以便两个线程安全共享。
+///
+/// `pub` 供 AUR 后端的 runuser 构建场景使用。
 pub fn run_stream_env_in(
     cwd: Option<&str>,
     program: &str,
@@ -70,10 +84,12 @@ pub fn run_stream_env_in(
     status.code().ok_or_else(|| format!("{program} 被信号终止"))
 }
 
+/// 一次性运行命令并捕获全部 stdout（stderr 并入错误信息）。
 pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
     run_env(program, args, &[])
 }
 
+/// 与 [`run`] 相同，但允许附加环境变量。
 pub fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args).envs(env.iter().map(|(k, v)| (*k, *v)));
@@ -92,14 +108,17 @@ pub fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Str
     }
 }
 
+/// 运行命令并忽略输出，仅关心成功与否。
 pub fn run_quiet(program: &str, args: &[&str]) -> Result<(), String> {
     run(program, args).map(|_| ())
 }
 
+/// 与 [`run_quiet`] 相同，但允许附加环境变量。
 pub fn run_quiet_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<(), String> {
     run_env(program, args, env).map(|_| ())
 }
 
+/// 检测命令是否可执行（通过 `--version` 探活）。
 pub fn exists(program: &str) -> bool {
     Command::new(program)
         .arg("--version")
@@ -110,6 +129,9 @@ pub fn exists(program: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 探测 URL 是否可达：发起 GET 并确认能读到响应体首字节。
+///
+/// 用于镜像源的连通性探测（如 USTC CachyOS 镜像）。
 pub fn probe_url(url: &str, timeout: Duration) -> bool {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -128,6 +150,7 @@ pub fn probe_url(url: &str, timeout: Duration) -> bool {
     }
 }
 
+/// 判断当前进程是否以 root 运行（通过 `id -u`）。
 pub fn is_root() -> bool {
     Command::new("id")
         .arg("-u")

@@ -1,3 +1,11 @@
+//! egui 图形界面：主窗口、分支侧栏、安装计划、执行区、进度与日志。
+//!
+//! 应用状态机：
+//! - 启动时后台线程执行全分支检测（[`KernelManagerApp::trigger_detection`]）
+//! - 安装任务在后台线程跑 [`backend::run_install`]，本模块通过事件通道轮询消费
+//!   （[`KernelManagerApp::poll_worker`]），日志、阶段、进度实时渲染
+//! - 重启倒计时（[`KernelManagerApp::countdown`]）与完成弹窗均为纯 UI 状态
+
 use crate::backend::system;
 use crate::backend::{self, Detected, Event, Level, Options, Source, Worker};
 use crate::catalog::{BRANCHES, Kind};
@@ -10,6 +18,8 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+/// 程序入口：解析命令行参数（--version / --help / --probe / --install= / --no-elevate），
+/// 非 root 时通过 pkexec 重新提权启动，随后创建 egui 主窗口。
 pub fn entry() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
@@ -23,6 +33,7 @@ pub fn entry() -> eframe::Result {
         );
         return Ok(());
     }
+    // 无头安装模式：--install=pkg1,pkg2@版本（与 GUI 共用 run_install 管线）
     if let Some(arg) = args.iter().find_map(|a| a.strip_prefix("--install=")) {
         let mut pkgs: Vec<String> = Vec::new();
         let mut versions: std::collections::HashMap<String, String> =
@@ -32,6 +43,7 @@ pub fn entry() -> eframe::Result {
             if item.is_empty() {
                 continue;
             }
+            // 支持 "包名@版本" 语法（仅对 pacman/CachyOS 源生效）
             if let Some((pkg, ver)) = item.split_once('@') {
                 pkgs.push(pkg.trim().to_string());
                 versions.insert(pkg.trim().to_string(), ver.trim().to_string());
@@ -55,6 +67,7 @@ pub fn entry() -> eframe::Result {
             },
             tx,
         );
+        // 同步消费事件流：日志直接打印，阶段标记分隔，完成即退出
         for ev in rx.iter() {
             match ev {
                 Event::Log { level, msg } => {
@@ -82,6 +95,7 @@ pub fn entry() -> eframe::Result {
         }
         return Ok(());
     }
+    // 诊断模式：输出全部内核分支的检测结果 + 引导加载器 + 镜像探测 + 字体
     if args.iter().any(|a| a == "--probe") {
         println!("{:24} {:<18} {:<14} 已安装", "分支", "来源", "可用版本");
         for d in backend::detect_all() {
@@ -112,12 +126,15 @@ pub fn entry() -> eframe::Result {
         );
         return Ok(());
     }
+    // 提权：非 root 且存在 pkexec 时，以 root 身份重启自身（KERNEL_MANAGER_ELEVATED 防止递归）
     if !crate::util::is_root()
         && !args.iter().any(|a| a == "--no-elevate")
         && std::env::var("KERNEL_MANAGER_ELEVATED").unwrap_or_default() != "1"
         && crate::util::exists("pkexec")
-        && let Ok(exe) = std::env::current_exe()
     {
+        let Some(exe) = std::env::current_exe().ok() else {
+            return Ok(());
+        };
         let mut cmd = std::process::Command::new("pkexec");
         cmd.arg(&exe).env("KERNEL_MANAGER_ELEVATED", "1");
         let rest: Vec<String> = args
@@ -151,26 +168,50 @@ pub fn entry() -> eframe::Result {
     )
 }
 
+/// egui 应用主状态。
+///
+/// 所有 UI 状态均在此集中管理；后端耗时操作（检测、安装）在后台线程执行，
+/// 通过通道（[`detection_poll`] / [`worker`]）与 UI 帧轮询同步。
 pub struct KernelManagerApp {
+    /// 全部分支的检测结果（后台线程填充）
     detected: Vec<Detected>,
+    /// 检测线程是否进行中（侧栏显示 spinner）
     detection_loading: bool,
+    /// 用户勾选安装的包名集合
     selected: std::collections::HashSet<String>,
+    /// 用户指定的自定义版本：包名 → 版本串（空串 = 跟随源最新）
     custom_versions: std::collections::HashMap<String, String>,
+    /// 已展开的分支（显示版本/来源详情）
     expanded: std::collections::HashSet<String>,
+    /// 检测结果通道（后台线程 → UI）
     detection_poll: Option<std::sync::mpsc::Receiver<Vec<Detected>>>,
+    /// 安装任务通道（后台线程 → UI）
     worker: Option<Worker>,
+    /// 日志区内容（级别 + 文本，最多保留 1200 条）
     logs: Vec<(Level, String)>,
+    /// 当前阶段（序号 / 总数 / 描述）
     stage: (usize, usize, String),
+    /// 目标进度（阶段边界更新）
     progress: f32,
+    /// 展示进度（向目标值平滑插值，实现动画）
     shown_progress: f32,
+    /// 是否同时安装头文件
     with_headers: bool,
+    /// 安装完成后是否更新 GRUB
     update_grub: bool,
+    /// 安装完成后是否自动重启
     auto_reboot: bool,
+    /// 是否已以 root 运行
     rooted: bool,
+    /// 重启倒计时（Some = 正在倒计时，可取消）
     reboot_countdown: Option<f32>,
+    /// 最近一次操作的完成结果（驱动结果弹窗）
     finished: Option<Result<String, String>>,
+    /// 发行版名称（顶栏展示）
     distro: String,
+    /// 当前运行内核版本（顶栏展示）
     kernel_now: String,
+    /// AUR 源根地址（设置面板可改，持久化）
     aur_base: String,
 }
 
@@ -217,12 +258,14 @@ impl KernelManagerApp {
         app
     }
 
+    /// 把当前 AUR 源地址持久化到配置文件。
     fn persist_config(&self) {
         crate::config::save(&crate::config::Config {
             aur_base: self.aur_base.clone(),
         });
     }
 
+    /// 启动全分支检测（后台线程）。检测进行中时重复调用会被忽略。
     fn trigger_detection(&mut self) {
         if self.detection_loading && self.detection_poll.is_some() {
             return;
@@ -236,6 +279,7 @@ impl KernelManagerApp {
         self.detection_poll = Some(rx);
     }
 
+    /// 每帧轮询检测结果通道；就绪后填充 `detected` 并结束加载态。
     fn poll_detection(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.detection_poll.take() else {
             return;
@@ -252,6 +296,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 开始安装：清空日志、重置进度，把用户选择与选项交给后台安装管线。
     fn start_install(&mut self, ctx: &egui::Context) {
         if self.worker.is_some() || self.selected.is_empty() {
             return;
@@ -275,6 +320,8 @@ impl KernelManagerApp {
         ctx.request_repaint();
     }
 
+    /// 每帧轮询安装事件：日志入列、阶段/进度更新、完成或通道断开时收尾。
+    /// 完成成功后自动重新检测（刷新“已安装”状态），并按需触发重启倒计时。
     fn poll_worker(&mut self, ctx: &egui::Context) {
         let Some(worker) = self.worker.take() else {
             return;
@@ -323,6 +370,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 重启倒计时：归零即执行 `systemctl reboot`，未归零则请求下一帧。
     fn countdown(&mut self, dt: f32, ctx: &egui::Context) {
         if let Some(c) = &mut self.reboot_countdown {
             *c -= dt;
@@ -335,6 +383,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 通过 pkexec 以 root 重启自身；启动失败则留在当前（只读）模式。
     fn elevate(&mut self) {
         if let Ok(exe) = std::env::current_exe() {
             let spawned = std::process::Command::new("pkexec")
@@ -347,6 +396,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 取分支检测到的可用版本（未检出时显示占位符）。
     fn version_of(&self, pkg: &str) -> String {
         self.detected
             .iter()
@@ -357,6 +407,7 @@ impl KernelManagerApp {
 }
 
 impl eframe::App for KernelManagerApp {
+    /// egui 每帧回调：轮询事件 → 平滑进度 → 布局三个面板（侧栏/日志/中央）→ 弹窗。
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_detection(ctx);
         self.poll_worker(ctx);
@@ -413,6 +464,7 @@ impl eframe::App for KernelManagerApp {
 }
 
 impl KernelManagerApp {
+    /// 侧栏：标题 + 刷新/快捷全选按钮 + 流光线 + 按来源分组的分支列表。
     fn sidebar(&mut self, ui: &mut egui::Ui, running: bool) {
         ui.horizontal(|ui| {
             theme::heading(ui, "内核分支", 17.0, TEXT);
@@ -515,6 +567,7 @@ impl KernelManagerApp {
         tags: &str,
         running: bool,
     ) {
+        // 单个分支行：勾选框 + 名称/状态 + 展开按钮；展开区含版本选择与来源详情
         let is_selected = self.selected.contains(pkg);
         let is_expanded = self.expanded.contains(pkg);
         let status: (String, Color32) = match self.detected.iter().find(|d| d.branch_id == pkg) {
@@ -727,6 +780,7 @@ impl KernelManagerApp {
         ui.add_space(3.0);
     }
 
+    /// 自绘勾选框：圆角描边 + 填充与对勾随时间动画（ease 插值）。
     fn pill_checkbox(
         &mut self,
         ui: &mut egui::Ui,
@@ -782,6 +836,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 底部日志面板：按级别着色，自动吸底滚动，可清空。
     fn log_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             theme::heading(ui, "运行日志", 13.0, TEXT_DIM);
@@ -818,6 +873,7 @@ impl KernelManagerApp {
         });
     }
 
+    /// 中央面板：标题 + 提权提示 + 安装计划 + 执行区 + 设置 + 进度。
     fn center(&mut self, ui: &mut egui::Ui, running: bool, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
@@ -1025,6 +1081,7 @@ impl KernelManagerApp {
         });
     }
 
+    /// 进度条：渐变填充 + 前沿光晕；进度为 0 且运行中时显示脉冲扫光。
     fn progress_bar(&self, ui: &mut egui::Ui, running: bool) {
         let w = ui.available_width();
         let h = 10.0;
@@ -1061,6 +1118,7 @@ impl KernelManagerApp {
         ui.add_space(2.0);
     }
 
+    /// 单独更新 GRUB 的后台任务（复用事件通道）。
     fn start_grub_only(&mut self, ctx: &egui::Context) {
         if self.worker.is_some() {
             return;
@@ -1105,6 +1163,7 @@ impl KernelManagerApp {
         ctx.request_repaint();
     }
 
+    /// 操作完成弹窗（成功/失败 + 摘要）。
     fn result_window(&mut self, ctx: &egui::Context, res: &Result<String, String>) {
         let (ok, summary) = match res {
             Ok(s) => (true, s.clone()),
@@ -1145,6 +1204,7 @@ impl KernelManagerApp {
         }
     }
 
+    /// 重启倒计时弹窗（可取消）。
     fn reboot_window(&mut self, ctx: &egui::Context, c: f32) {
         let mut cancel = false;
         egui::Window::new("重启系统")
