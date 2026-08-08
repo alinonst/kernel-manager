@@ -43,7 +43,8 @@ cargo build --release
 ## 使用方法
 
 1. 启动程序（首次启动会通过 `pkexec` 请求 root 权限，安装类操作需要管理员权限）。
-2. 在左侧勾选需要安装的内核分支（可多选），展开分支可查看可用版本与来源。
+2. 在左侧勾选需要安装的内核分支（可多选），展开分支可查看可用版本与来源：
+   - **版本选择**：官方源 / CachyOS 源分支可指定自定义版本（`pacman` 的 `pkg=version` 语法，仅当该版本仍存在于源中或本地缓存时可用）；AUR 分支不保留历史版本，仅跟随源最新。
 3. 确认「安装计划」，按需开关：安装头文件 / 安装后更新 GRUB / 完成后自动重启。
 4. 点击「安装所选内核」，程序将自动完成：
    - 来源分析（官方源 / CachyOS 源 / AUR）
@@ -51,7 +52,22 @@ cargo build --release
    - 刷新仓库、批量下载安装（含 `-headers` 头文件）
    - 更新 GRUB，按需重启
 
-> 安全提示：修改 `/etc/pacman.conf` 前会自动备份为 `pacman.conf.kernel-manager.bak`。
+> 安全提示：修改 `/etc/pacman.conf` 前会自动备份为 `pacman.conf.kernel-manager.bak.<时间戳>`。
+
+## 命令行模式
+
+```bash
+# 无头安装（与 GUI 共用同一安装管线，需要 root）
+kernel-manager --install=linux-zen,linux-cachyos
+# 指定版本
+kernel-manager --install=linux-cachyos-hardened@7.0.12-3
+# 诊断：输出全部内核分支的检测结果
+kernel-manager --probe
+```
+
+## 设置
+
+- **AUR 源地址**：AUR 官方不提供国内镜像；若你使用第三方镜像/代理加速，可在设置中填写镜像根地址（检测与安装均使用该地址），配置持久化保存。
 
 ## 支持的发行版
 

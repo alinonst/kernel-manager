@@ -160,6 +160,40 @@ pub fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.advance_cursor_after_rect(rect);
 }
 
+pub fn gradient_fill(painter: &egui::Painter, rect: egui::Rect, from: Color32, to: Color32) {
+    const SEGS: usize = 32;
+    for i in 0..SEGS {
+        let t0 = i as f32 / SEGS as f32;
+        let t1 = (i + 1) as f32 / SEGS as f32;
+        let x0 = rect.min.x + rect.width() * t0;
+        let x1 = rect.min.x + rect.width() * t1;
+        let color = Color32::from_rgba_unmultiplied(
+            (from.r() as f32 * (1.0 - t0) + to.r() as f32 * t0) as u8,
+            (from.g() as f32 * (1.0 - t0) + to.g() as f32 * t0) as u8,
+            (from.b() as f32 * (1.0 - t0) + to.b() as f32 * t0) as u8,
+            255,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, rect.min.y), egui::pos2(x1, rect.max.y)),
+            CornerRadius::same(1),
+            color,
+        );
+    }
+}
+
+pub fn gradient_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(
+        RichText::new(text)
+            .size(15.0)
+            .color(Color32::from_rgb(0xf6, 0xf8, 0xfc))
+            .strong(),
+    )
+    .min_size(Vec2::new(170.0, 40.0))
+    .corner_radius(CornerRadius::same(10))
+    .fill(ACCENT_SOFT)
+    .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.7)))
+}
+
 pub fn heading(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     ui.label(RichText::new(text).size(size).color(color).strong());
 }

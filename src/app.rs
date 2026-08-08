@@ -2,7 +2,7 @@ use crate::backend::system;
 use crate::backend::{self, Detected, Event, Level, Options, Source, Worker};
 use crate::catalog::{BRANCHES, Kind};
 use crate::theme::{
-    self, ACCENT, BORDER, GREEN, PANEL, PANEL_SOFT, RED, TEXT, TEXT_DIM, VIOLET, YELLOW,
+    self, ACCENT, BORDER, CYAN, GREEN, PANEL, PANEL_SOFT, RED, TEXT, TEXT_DIM, VIOLET, YELLOW,
 };
 use eframe::egui::{
     self, Align, Color32, ComboBox, CornerRadius, FontId, Id, Layout, RichText, ScrollArea, Sense,
@@ -24,21 +24,34 @@ pub fn entry() -> eframe::Result {
         return Ok(());
     }
     if let Some(arg) = args.iter().find_map(|a| a.strip_prefix("--install=")) {
-        let pkgs: Vec<String> = arg
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut pkgs: Vec<String> = Vec::new();
+        let mut versions: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for item in arg.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if let Some((pkg, ver)) = item.split_once('@') {
+                pkgs.push(pkg.trim().to_string());
+                versions.insert(pkg.trim().to_string(), ver.trim().to_string());
+            } else {
+                pkgs.push(item.to_string());
+            }
+        }
         if pkgs.is_empty() {
-            println!("未指定要安装的软件包，用法: --install=linux-zen,linux-cachyos");
+            println!("未指定要安装的软件包，用法: --install=linux-zen,linux-cachyos@7.1.6-1");
             return Ok(());
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = crate::config::load();
         backend::run_install(
             pkgs,
             Options {
                 with_headers: true,
                 update_grub: true,
+                versions,
+                aur_base: cfg.aur_base,
             },
             tx,
         );
@@ -142,6 +155,7 @@ pub struct KernelManagerApp {
     detected: Vec<Detected>,
     detection_loading: bool,
     selected: std::collections::HashSet<String>,
+    custom_versions: std::collections::HashMap<String, String>,
     expanded: std::collections::HashSet<String>,
     detection_poll: Option<std::sync::mpsc::Receiver<Vec<Detected>>>,
     worker: Option<Worker>,
@@ -157,6 +171,7 @@ pub struct KernelManagerApp {
     finished: Option<Result<String, String>>,
     distro: String,
     kernel_now: String,
+    aur_base: String,
 }
 
 impl Default for KernelManagerApp {
@@ -168,10 +183,12 @@ impl Default for KernelManagerApp {
 impl KernelManagerApp {
     pub fn new() -> Self {
         let rooted = crate::util::is_root();
+        let cfg = crate::config::load();
         let mut app = KernelManagerApp {
             detected: Vec::new(),
             detection_loading: false,
             selected: std::collections::HashSet::new(),
+            custom_versions: std::collections::HashMap::new(),
             expanded: std::collections::HashSet::new(),
             detection_poll: None,
             worker: None,
@@ -194,9 +211,16 @@ impl KernelManagerApp {
             finished: None,
             distro: system::distro(),
             kernel_now: system::uname(),
+            aur_base: cfg.aur_base,
         };
         app.trigger_detection();
         app
+    }
+
+    fn persist_config(&self) {
+        crate::config::save(&crate::config::Config {
+            aur_base: self.aur_base.clone(),
+        });
     }
 
     fn trigger_detection(&mut self) {
@@ -204,9 +228,10 @@ impl KernelManagerApp {
             return;
         }
         self.detection_loading = true;
+        let aur_base = self.aur_base.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(backend::detect_all());
+            let _ = tx.send(backend::detect_all_with_aur_base(&aur_base));
         });
         self.detection_poll = Some(rx);
     }
@@ -240,6 +265,8 @@ impl KernelManagerApp {
         let opts = Options {
             with_headers: self.with_headers,
             update_grub: self.update_grub,
+            versions: self.custom_versions.clone(),
+            aur_base: self.aur_base.clone(),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = Worker { rx };
@@ -405,6 +432,48 @@ impl KernelManagerApp {
                 }
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(RichText::new("全选官方").size(11.5)).frame(false),
+                )
+                .clicked()
+            {
+                for b in BRANCHES.iter().filter(|b| b.kind == Kind::Official) {
+                    self.selected.insert(b.pkg.to_string());
+                }
+            }
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(RichText::new("全选 CachyOS").size(11.5)).frame(false),
+                )
+                .clicked()
+            {
+                for b in BRANCHES.iter().filter(|b| b.kind == Kind::Cachyos) {
+                    self.selected.insert(b.pkg.to_string());
+                }
+            }
+            if ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(RichText::new("清空").size(11.5)).frame(false),
+                )
+                .clicked()
+            {
+                self.selected.clear();
+            }
+            ui.label(
+                RichText::new(format!("已选 {}", self.selected.len()))
+                    .size(11.0)
+                    .color(if self.selected.is_empty() {
+                        TEXT_DIM
+                    } else {
+                        ACCENT
+                    }),
+            );
+        });
         theme::accent_line(ui, ui.available_width());
         ui.add_space(4.0);
 
@@ -496,7 +565,7 @@ impl KernelManagerApp {
             ))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 7));
-        row.show(ui, |ui| {
+        let row_resp = row.show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.pill_checkbox(ui, Id::new(("row", pkg)), pkg, is_selected, running);
                 ui.vertical(|ui| {
@@ -537,6 +606,14 @@ impl KernelManagerApp {
                 });
             });
         });
+        if row_resp.response.hovered() && !is_selected && !running {
+            let h = theme::anim(ui.ctx(), Id::new(("hov", pkg)), 1.0, 0.15);
+            ui.painter().rect_filled(
+                row_resp.response.rect,
+                CornerRadius::same(10),
+                Color32::from_rgba_unmultiplied(255, 255, 255, (14.0 * h) as u8),
+            );
+        }
         if is_expanded {
             let fade = theme::ease(theme::anim(ui.ctx(), Id::new(("exp", pkg)), 1.0, 0.25));
             let alpha = (255.0 * fade) as u8;
@@ -560,20 +637,80 @@ impl KernelManagerApp {
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("可用版本").size(11.0).color(TEXT_DIM));
+                    ui.label(RichText::new("版本").size(11.0).color(TEXT_DIM));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ComboBox::from_id_salt(("ver", pkg))
-                            .selected_text(RichText::new(version.clone()).size(12.0))
-                            .width(150.0)
+                        let custom_ver = self.custom_versions.get(pkg).cloned().unwrap_or_default();
+                        let is_custom = !custom_ver.is_empty();
+                        let aur_only = self
+                            .detected
+                            .iter()
+                            .find(|d| d.branch_id == pkg)
+                            .map(|d| d.source == Source::Aur)
+                            .unwrap_or(false);
+                        if aur_only {
+                            ui.label(
+                                RichText::new(format!("仅跟随源最新（{version}）"))
+                                    .size(11.5)
+                                    .color(TEXT_DIM),
+                            );
+                            ui.label(
+                                RichText::new("AUR 不保留历史版本")
+                                    .size(9.5)
+                                    .color(TEXT_DIM),
+                            );
+                            return;
+                        }
+                        ComboBox::from_id_salt(("verm", pkg))
+                            .selected_text(
+                                RichText::new(if is_custom {
+                                    format!("自定义: {custom_ver}")
+                                } else {
+                                    format!("跟随源最新 · {}", version)
+                                })
+                                .size(12.0),
+                            )
+                            .width(210.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_label(true, RichText::new(version).size(12.0))
-                                    .clicked();
-                                ui.label(
-                                    RichText::new("跟随源最新版本").size(10.0).color(TEXT_DIM),
-                                );
+                                if ui
+                                    .selectable_label(
+                                        !is_custom,
+                                        RichText::new(format!("跟随源最新版本（{}）", version))
+                                            .size(12.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.custom_versions.remove(pkg);
+                                }
+                                if ui
+                                    .selectable_label(
+                                        is_custom,
+                                        RichText::new(
+                                            "自定义版本（仅当该版本仍存在于源或本地缓存中）",
+                                        )
+                                        .size(12.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.custom_versions.insert(pkg.to_string(), String::new());
+                                }
                             });
                     });
                 });
+                let mut remove_custom = false;
+                if let Some(ver_edit) = self.custom_versions.get_mut(pkg) {
+                    ui.add(
+                        egui::TextEdit::singleline(ver_edit)
+                            .hint_text("例如 6.18.41-1 或 v7.1.5")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ver_edit.trim().is_empty() && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        remove_custom = true;
+                    }
+                }
+                if remove_custom {
+                    self.custom_versions.remove(pkg);
+                }
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(format!("来源: {source_label}"))
@@ -683,6 +820,18 @@ impl KernelManagerApp {
 
     fn center(&mut self, ui: &mut egui::Ui, running: bool, ctx: &egui::Context) {
         ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            let painter = ui.painter();
+            painter.circle_filled(
+                dot.center(),
+                7.0,
+                Color32::from_rgba_unmultiplied(
+                    (ACCENT.r() as f32 * 0.6 + VIOLET.r() as f32 * 0.4) as u8,
+                    (ACCENT.g() as f32 * 0.6 + VIOLET.g() as f32 * 0.4) as u8,
+                    (ACCENT.b() as f32 * 0.6 + VIOLET.b() as f32 * 0.4) as u8,
+                    255,
+                ),
+            );
             ui.vertical(|ui| {
                 ui.label(RichText::new("Kernel Manager").size(22.0).strong());
                 ui.label(
@@ -773,8 +922,7 @@ impl KernelManagerApp {
                 let can = self.rooted && !running && !self.selected.is_empty();
                 let install = ui.add_enabled(
                     can,
-                    egui::Button::new(RichText::new("▶  安装所选内核").size(15.0))
-                        .min_size(Vec2::new(150.0, 38.0)),
+                    theme::gradient_button("▶  安装所选内核").min_size(Vec2::new(170.0, 40.0)),
                 );
                 if install.clicked() {
                     self.start_install(ctx);
@@ -802,6 +950,51 @@ impl KernelManagerApp {
                 ui.checkbox(&mut self.update_grub, "安装后更新 GRUB");
                 ui.checkbox(&mut self.auto_reboot, "安装完成后自动重启");
             });
+        });
+        ui.add_space(10.0);
+
+        let setting_frame = egui::Frame::NONE
+            .fill(PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(14, 12));
+        setting_frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::heading(ui, "设置", 15.0, TEXT);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::tag(
+                        ui,
+                        if self.aur_base.contains("aur.archlinux.org") {
+                            "官方 AUR"
+                        } else {
+                            "自定义镜像"
+                        },
+                        if self.aur_base.contains("aur.archlinux.org") {
+                            TEXT_DIM
+                        } else {
+                            CYAN
+                        },
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("AUR 源地址（支持国内镜像）").size(12.5).color(TEXT_DIM));
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.aur_base)
+                        .hint_text("https://aur.archlinux.org")
+                        .desired_width(300.0),
+                );
+                if resp.changed() {
+                    self.persist_config();
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("AUR 官方无国内镜像；若你使用第三方镜像（如自建或代理加速），在此填写根地址。检测与安装均使用该地址。")
+                    .size(11.0)
+                    .color(TEXT_DIM),
+            );
         });
         ui.add_space(10.0);
 
@@ -848,7 +1041,12 @@ impl KernelManagerApp {
                 rect.min,
                 egui::pos2(rect.min.x + (rect.width() * frac).max(8.0), rect.max.y),
             );
-            painter.rect_filled(inner, CornerRadius::same(5), ACCENT);
+            theme::gradient_fill(painter, inner, ACCENT, VIOLET);
+            let glow = egui::Rect::from_center_size(
+                egui::pos2(inner.max.x, inner.center().y),
+                Vec2::new(10.0, h),
+            );
+            painter.rect_filled(glow, CornerRadius::same(5), VIOLET.gamma_multiply(0.8));
         }
         if running && self.progress <= 0.001 {
             let t = ui.input(|i| i.time as f32) * 1.2;

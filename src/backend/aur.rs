@@ -16,8 +16,8 @@ pub struct AurResult {
     pub version: Option<String>,
 }
 
-pub fn aur_version(pkg: &str) -> Option<String> {
-    let url = format!("https://aur.archlinux.org/rpc/?v=5&type=info&arg[]={pkg}");
+pub fn aur_version(pkg: &str, base: &str) -> Option<String> {
+    let url = format!("{base}/rpc/?v=5&type=info&arg[]={pkg}");
     for _ in 0..2 {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(12)))
@@ -43,8 +43,8 @@ pub fn aur_version(pkg: &str) -> Option<String> {
     None
 }
 
-pub fn aur_exists(pkg: &str) -> bool {
-    aur_version(pkg).is_some()
+pub fn aur_exists(pkg: &str, base: &str) -> bool {
+    aur_version(pkg, base).is_some()
 }
 
 pub fn header_pkg(pkg: &str) -> String {
@@ -92,8 +92,15 @@ fn find_build_user() -> Option<String> {
     })
 }
 
-pub fn aur_install(pkg: &str, log: &LogFn) -> Result<(), String> {
-    if let Some(helper) = aur_helper() {
+pub fn aur_install(
+    pkg: &str,
+    version: Option<&str>,
+    base: &str,
+    log: &LogFn,
+) -> Result<(), String> {
+    if version.is_none()
+        && let Some(helper) = aur_helper()
+    {
         log(&format!("使用 AUR 助手 {helper} 安装 {pkg} …"));
         let l = log.clone();
         return run_stream(
@@ -109,23 +116,20 @@ pub fn aur_install(pkg: &str, log: &LogFn) -> Result<(), String> {
             }
         });
     }
-    log("未检测到 paru/yay，使用 makepkg 构建 …");
+    log("未检测到 paru/yay 或指定了版本，使用 makepkg 构建 …");
     let dir = "/tmp/kernel-manager-aur";
     std::fs::create_dir_all(dir).map_err(|e| format!("创建 {dir} 失败: {e}"))?;
     let pkg_dir = format!("{dir}/{pkg}");
     let _ = std::fs::remove_dir_all(&pkg_dir);
+    let mut clone_args = vec!["clone"];
+    if version.is_none() {
+        clone_args.extend(["--depth", "1"]);
+    }
+    let repo_url = format!("{base}/{pkg}.git");
+    clone_args.push(&repo_url);
+    clone_args.push(&pkg_dir);
     let l = log.clone();
-    let code = run_stream(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            &format!("https://aur.archlinux.org/{pkg}.git"),
-            &pkg_dir,
-        ],
-        move |line| l(line),
-    )?;
+    let code = run_stream("git", &clone_args, move |line| l(line))?;
     if code != 0 {
         return Err(format!("克隆 AUR 包 {pkg} 失败（退出码 {code}）"));
     }
