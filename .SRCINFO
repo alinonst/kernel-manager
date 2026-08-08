@@ -2,7 +2,7 @@ pkgbase = kernel-manager-git
 	pkgdesc = Automated Linux kernel and kernel-branch manager for Arch Linux (GUI, AGPL-3.0)
 	pkgver = 0.1.0.r0.ge35cfa3
 	pkgrel = 1
-	url = https://github.com/kernel-manager/kernel-manager
+	url = https://github.com/alinonst/kernel-manager
 	arch = x86_64
 	license = AGPL-3.0-only
 	makedepends = git
@@ -21,7 +21,7 @@ pkgbase = kernel-manager-git
 	optdepends = noto-fonts-cjk: CJK font for the Chinese interface
 	provides = kernel-manager
 	conflicts = kernel-manager
-	source = kernel-manager-git::git+https://github.com/kernel-manager/kernel-manager.git
+	source = kernel-manager-git::git+https://github.com/alinonst/kernel-manager.git
 	sha256sums = SKIP
 
 pkgname = kernel-manager-git

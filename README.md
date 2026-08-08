@@ -1,7 +1,7 @@
 # Kernel Manager · 内核管理器
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
-[![CI](https://github.com/kernel-manager/kernel-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/kernel-manager/kernel-manager/actions/workflows/ci.yml)
+[![CI](https://github.com/alinonst/kernel-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/alinonst/kernel-manager/actions/workflows/ci.yml)
 
 **Kernel Manager** 是一个用于 Arch Linux（及衍生发行版）的 Linux 内核与内核分支自动化管理工具。它拥有精简、深色、动画流畅的图形界面，帮助你一次性完成多颗内核的**配置软件源 → 下载 → 安装 → 更新 GRUB** 全流程。
 
@@ -33,7 +33,7 @@ yay -S kernel-manager-git
 ### 方式二：从源码构建
 
 ```bash
-git clone https://github.com/kernel-manager/kernel-manager.git
+git clone https://github.com/alinonst/kernel-manager.git
 cd kernel-manager
 cargo build --release
 # 运行（首次会自动通过 pkexec 请求管理员权限）

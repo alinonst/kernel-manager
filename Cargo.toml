@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Automated Linux kernel and kernel-branch manager for Arch Linux with a dark, animated GUI"
 license = "AGPL-3.0-only"
-repository = "https://github.com/kernel-manager/kernel-manager"
+repository = "https://github.com/alinonst/kernel-manager"
 keywords = ["arch", "kernel", "pacman", "aur", "gui"]
 categories = ["command-line-utilities", "gui"]
 

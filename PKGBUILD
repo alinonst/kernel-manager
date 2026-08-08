@@ -1,12 +1,11 @@
-# Maintainer: Kernel Manager Developers <kernel-manager@users.noreply.github.com>
-# Contributor: Kernel Manager Developers <kernel-manager@users.noreply.github.com>
+# Maintainer: alinonst <shitTXY158@outlook.com>
 
 pkgname=kernel-manager-git
 pkgdesc="Automated Linux kernel and kernel-branch manager for Arch Linux (GUI, AGPL-3.0)"
 pkgver=0.1.0.r0.ge35cfa3
 pkgrel=1
 arch=('x86_64')
-url="https://github.com/kernel-manager/kernel-manager"
+url="https://github.com/alinonst/kernel-manager"
 license=('AGPL-3.0-only')
 makedepends=('git' 'cargo' 'rust')
 depends=(
@@ -26,7 +25,7 @@ optdepends=(
 )
 provides=('kernel-manager')
 conflicts=('kernel-manager')
-source=("$pkgname::git+https://github.com/kernel-manager/kernel-manager.git")
+source=("$pkgname::git+https://github.com/alinonst/kernel-manager.git")
 sha256sums=('SKIP')
 validpgpkeys=()
 
