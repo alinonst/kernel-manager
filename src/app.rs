@@ -23,6 +23,52 @@ pub fn entry() -> eframe::Result {
         );
         return Ok(());
     }
+    if let Some(arg) = args.iter().find_map(|a| a.strip_prefix("--install=")) {
+        let pkgs: Vec<String> = arg
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if pkgs.is_empty() {
+            println!("未指定要安装的软件包，用法: --install=linux-zen,linux-cachyos");
+            return Ok(());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        backend::run_install(
+            pkgs,
+            Options {
+                with_headers: true,
+                update_grub: true,
+            },
+            tx,
+        );
+        for ev in rx.iter() {
+            match ev {
+                Event::Log { level, msg } => {
+                    let tag = match level {
+                        Level::Ok => "OK",
+                        Level::Warn => "!!",
+                        Level::Err => "ER",
+                        Level::Info => "· ",
+                    };
+                    println!("[{tag}] {msg}");
+                }
+                Event::Stage {
+                    current,
+                    total,
+                    label,
+                } => {
+                    println!("== 阶段 {current}/{total}: {label} ==");
+                }
+                Event::Finished { summary, .. } => {
+                    println!("== 完成: {summary} ==");
+                    return Ok(());
+                }
+                Event::Progress { .. } => {}
+            }
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--probe") {
         println!("{:24} {:<18} {:<14} 已安装", "分支", "来源", "可用版本");
         for d in backend::detect_all() {
