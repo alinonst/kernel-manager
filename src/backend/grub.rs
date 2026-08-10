@@ -15,7 +15,9 @@ pub struct Bootloader {
 /// 规则：
 /// 1. 存在 `grub-mkconfig` 且找到 `grub.cfg`（/boot 或 /efi）→ GRUB
 /// 2. 否则若存在 `bootctl` 且 /boot/loader/entries 存在 → systemd-boot
-/// 3. 均不满足返回 `None`
+///    （优先于 GRUB 目录兜底，避免 systemd-boot 系统上残留的 /boot/grub 导致误判）
+/// 3. GRUB 目录存在但配置文件尚未生成 → GRUB（grub-mkconfig -o 会创建配置）
+/// 4. 均不满足返回 `None`
 pub fn detect() -> Option<Bootloader> {
     if exists("grub-mkconfig") {
         for path in ["/boot/grub/grub.cfg", "/efi/grub/grub.cfg"] {
@@ -26,18 +28,18 @@ pub fn detect() -> Option<Bootloader> {
                 });
             }
         }
-        // 兜底：GRUB 目录存在但配置文件尚未生成
-        if std::path::Path::new("/boot/grub").exists() {
-            return Some(Bootloader {
-                kind: "GRUB",
-                config: "/boot/grub/grub.cfg".to_string(),
-            });
-        }
     }
     if exists("bootctl") && std::path::Path::new("/boot/loader/entries").exists() {
         return Some(Bootloader {
             kind: "systemd-boot",
             config: String::new(),
+        });
+    }
+    // 兜底：GRUB 目录存在但配置文件尚未生成
+    if exists("grub-mkconfig") && std::path::Path::new("/boot/grub").exists() {
+        return Some(Bootloader {
+            kind: "GRUB",
+            config: "/boot/grub/grub.cfg".to_string(),
         });
     }
     None

@@ -359,7 +359,13 @@ pub fn run_install(selected: Vec<String>, opts: Options, tx: Sender<Event>) {
                     });
                 }
             }
-            let m = mirror.unwrap_or_else(|| pacman::CACHYOS_MIRRORS[1].to_string());
+            let m = mirror.unwrap_or_else(|| {
+                pacman::CACHYOS_MIRRORS
+                    .first()
+                    .copied()
+                    .unwrap_or("https://mirror.cachyos.org/repo/$arch/$repo")
+                    .to_string()
+            });
             if let Err(e) = pacman::add_cachyos_repo(&m, &log) {
                 fail(&tx, format!("添加 CachyOS 源失败: {e}"));
                 return;

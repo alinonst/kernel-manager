@@ -8,3 +8,7 @@
 # AUR build artifacts (produced inside makepkg's temp dir, never in repo root)
 *.pkg.tar.zst
 *.pkg.tar
+
+# IDE
+.idea/
+.vscode/
