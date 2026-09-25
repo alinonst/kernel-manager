@@ -8,7 +8,7 @@
 - 主仓库（GitHub）：<https://github.com/alinonst/kernel-manager>
 - 国内镜像（Gitee）：<https://gitee.com/alinonstor/kernel-manager>
 
-> 📌 **AUR 状态**：Arch 官方正在处理 AUR 恶意软件事件（[官方公告](https://archlinux.org/news/active-aur-malicious-packages-incident/)，2026-06），账号注册与软件包推送暂时冻结。`kernel-manager-git` 已准备就绪，恢复后立即可用；冻结期间请使用下方**方式二 / 方式三**安装。
+> 📌 **AUR 状态**：已恢复正常（2026-09 实测：新包提交与更新推送均已恢复运行）。`kernel-manager-git` 上架中——若在 AUR 暂时检索不到，请使用下方**方式二**安装，效果等同。
 
 ---
 
@@ -42,9 +42,9 @@ paru -S kernel-manager-git
 yay -S kernel-manager-git
 ```
 
-> ⚠️ AUR 当前因官方安全审查冻结（见顶部公告链接），恢复后此方式即为最简单的方式。
+> 💡 若包尚未上架完成（AUR 检索为 404），可先用下方方式二安装，或者稍后再试。
 
-### 方式二：使用仓库自带 PKGBUILD 手动构建（当前推荐）
+### 方式二：使用仓库自带 PKGBUILD 手动构建
 
 与 AUR 安装完全等效，只是跳过 AUR 中转：
 
@@ -168,9 +168,16 @@ GitHub Actions 会在每次推送到 `main` 时自动执行以上检查，并在
    ```
 
 2. 本地验证打包：`makepkg -si`
-3. AUR 恢复后推送：`git add PKGBUILD .SRCINFO && git push`
+3. 推送（首次发布需先克隆 AUR 仓库并配置好 SSH 公钥）：
 
-> ⚠️ AUR 的账号注册与推送当前被官方冻结（2026-06 恶意软件事件），恢复时间以 [Arch 官方新闻](https://archlinux.org/news/) 为准。
+   ```bash
+   git clone ssh://aur@aur.archlinux.org/kernel-manager-git.git
+   cd kernel-manager-git
+   cp /path/to/kernel-manager/PKGBUILD /path/to/kernel-manager/.SRCINFO .
+   git add PKGBUILD .SRCINFO && git commit -m "Initial import" && git push
+   ```
+
+> 历史记录：2026-06 ~ 2026-09 期间，AUR 因恶意软件事件冻结账号注册与包推送；2026-09 已恢复正常运行。
 
 ## 许可证
 
